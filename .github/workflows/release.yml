@@ -305,7 +305,7 @@ jobs:
         run: rm -rf "${RUNNER_TEMP}/fnos-sign"
 
   publish:
-    name: publish (GitHub + Gitee)
+    name: publish (GitHub Release)
     needs: build
     runs-on: ubuntu-latest
     env:
@@ -315,7 +315,9 @@ jobs:
     environment: release
     permissions:
       contents: write
-    timeout-minutes: 20
+    # 只发布 GitHub Release；Release 正式发布后由 GitHub Webhook 通知中间服务
+    # （services/release-relay）从 GitHub 拉取资产再推 Gitee，避免海外 runner 直传 Gitee 超时。
+    timeout-minutes: 60
     steps:
       - name: 拉取源仓库（复用 scripts/publish-release.sh）
         shell: bash
@@ -371,16 +373,15 @@ jobs:
           chmod +x scripts/publish-release.sh
           ./scripts/publish-release.sh --tag "$TAG" --check-only
 
-      - name: 发布（GitHub Release → Gitee Release）
+      - name: 发布 GitHub Release（资产齐全后再正式发布以触发 webhook）
+        timeout-minutes: 20
         shell: bash
         working-directory: source
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
           VB_GH_REPO: ${{ github.repository }}
-          VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           TAG="${TAG#release/}"
-          ./scripts/publish-release.sh --tag "$TAG"
+          ./scripts/publish-release.sh --tag "$TAG" --skip-gitee
