@@ -1,0 +1,358 @@
+name: release
+
+# 自动发版流水线：tag 驱动，三平台并行构建，GitHub + Gitee 双端 Release。
+#
+# 触发: 往本（GitHub 发版）仓库推 tag `vX.Y.Z`。
+# 前提: 同一个 tag 已经推到 Gitee 私有源码仓库（默认 leyar/cloudflared）。
+#       本 workflow 只从源码仓库按同名 tag 取源码，本仓库里没有产品源码。
+#
+# 仓库 Secrets（Settings → Secrets and variables → Actions → Secrets）：
+#   GITEE_SOURCE_TOKEN   读 Gitee 私有源码仓库（projects 权限即可）
+#   GITEE_RELEASE_TOKEN  写 Gitee 公开发版仓库（projects 权限）
+#   FNOS_SIGN_CERT_B64   飞牛开发者证书 developer.crt 的 base64（单行），用于 fpk 签名
+#   FNOS_SIGN_KEY_B64    飞牛开发者证书对应私钥 developer.key 的 base64（单行）
+#                        （两者都不配则 fpk 走 --nosign；只配一个会直接失败）
+# GitHub 侧 Release 用 Actions 自带的 GITHUB_TOKEN，不需要额外 PAT。
+#
+# 可选 Variables（同页面 → Variables，不填则用下面的默认值）：
+#   GITEE_SOURCE_REPO   默认 leyar/cloudflared
+#   GITEE_SOURCE_USER   默认 leyar（HTTPS 拉私有仓时的用户名）
+#   GITEE_RELEASE_REPO  默认 liumengtech/voidbridge
+#
+# 加固约定：
+#   - 所有 action 固定到 commit SHA（注释里标版本），不随 tag 漂移；
+#   - 源码拉取用 `git -c credential.helper=...` 临时凭据，不把 token 写进
+#     ~/.gitconfig / URL / 命令行参数；
+#   - 前端用 `npm ci` 严格按 package-lock.json 安装；
+#   - fnpack、NSIS 压缩包下载后都校验 sha256；
+#   - 发布前由 `scripts/publish-release.sh --check-only` 校验发版仓红线：GitHub tag
+#     只能指向含 README.md + .github/workflows/release.yml 的提交（自动 Source code
+#     包不得含源码），Gitee 发版仓只允许 README.md 且与 GitHub/源 README 一致；
+#     校验失败直接终止，不发布；
+#   - publish job 带 `environment: release`：在仓库 Settings → Environments
+#     给 release 配上 Required reviewers 与 v* tag 部署规则即成为审批门禁，
+#     不配则照常自动发布。
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  # release profile 是 lto=true + codegen-units=1，链接阶段吃内存，别把并行拉满
+  CARGO_BUILD_JOBS: 2
+  SOURCE_REPO: ${{ vars.GITEE_SOURCE_REPO || 'leyar/cloudflared' }}
+  SOURCE_USER: ${{ vars.GITEE_SOURCE_USER || 'leyar' }}
+  RELEASE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
+
+jobs:
+  build:
+    name: build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux
+          - os: windows-latest
+            platform: windows
+          - os: macos-26-intel
+            platform: macos
+    steps:
+      - name: 拉取 Gitee 私有源仓库同名 tag
+        shell: bash
+        env:
+          GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          # Windows runner 默认 autocrlf 会把 .sh 转成 CRLF，导致 bash 脚本跑不起来
+          git config --global core.autocrlf false
+          # 用本次命令的临时 credential helper 提供 token：不写 ~/.gitconfig，
+          # token 值也不出现在命令行参数里（helper 运行时才从环境变量读取）
+          if ! git -c credential.helper= \
+                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+            echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}：先给私有源码仓库打同名 tag 并推送，且确认 GITEE_SOURCE_TOKEN 有读权限"
+            exit 1
+          fi
+          cd source
+          VERSION="$(awk -F'"' '/^\[workspace\.package\]/{f=1} f&&/^version/{print $2; exit}' Cargo.toml)"
+          EXPECT="${TAG#v}"
+          if [ "$VERSION" != "$EXPECT" ]; then
+            echo "::error::tag=${TAG} 与源码 Cargo.toml 版本=${VERSION} 不一致（先在源仓 bump 版本再打 tag）"
+            exit 1
+          fi
+          echo "源码取自 ${SOURCE_REPO}@${TAG}，版本 ${VERSION}"
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: source/web/package-lock.json
+
+      - name: 安装 Rust stable（Linux + musl target）
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # 用 runner 自带的 rustup 装，不引第三方 action（避免 tag 漂移/投毒面）
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: 安装 Rust stable（Windows）
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: 安装 Rust stable（macOS + 双架构 target）
+        if: matrix.platform == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: 安装 Linux 打包依赖
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq
+          # musl-tools: rusqlite 的 bundled C 代码要按 musl 目标编译（cc crate 找 musl-gcc）
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config file dpkg-dev musl-tools
+
+      - name: 安装 fnpack（飞牛官方二进制，用于打 .fpk）
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          # fnpack 不在 PyPI，官方以裸 ELF 二进制发布在 static2.fnnas.com。
+          # 版本与 sha256 写死：官方地址的东西换字节时能立刻失败，不会悄悄打进包里。
+          curl -fsSL --retry 2 -o /tmp/fnpack "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
+          echo "f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269  /tmp/fnpack" | sha256sum -c -
+          chmod +x /tmp/fnpack
+          sudo install -m 755 /tmp/fnpack /usr/local/bin/fnpack
+          fnpack --help >/dev/null
+
+      - name: 安装前端依赖（严格按 package-lock.json）
+        shell: bash
+        working-directory: source/web
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+
+      - name: 构建前端（web/dist 编译期内嵌）
+        shell: bash
+        working-directory: source
+        run: ./scripts/build-web.sh
+
+      - name: 打包 Linux 桌面版（deb / tar.gz，内置 cloudflared）
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: source
+        run: ./scripts/package-linux.sh x86_64 --desktop --with-cloudflared
+
+      - name: 准备飞牛签名凭据
+        id: fnos_sign
+        if: matrix.platform == 'linux'
+        shell: bash
+        env:
+          FNOS_SIGN_CERT_B64: ${{ secrets.FNOS_SIGN_CERT_B64 }}
+          FNOS_SIGN_KEY_B64: ${{ secrets.FNOS_SIGN_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          has_cert=0
+          has_key=0
+          if [ -n "${FNOS_SIGN_CERT_B64:-}" ]; then has_cert=1; fi
+          if [ -n "${FNOS_SIGN_KEY_B64:-}" ]; then has_key=1; fi
+          if [ "$has_cert" = 0 ] && [ "$has_key" = 0 ]; then
+            echo "::warning::未配置 FNOS_SIGN_CERT_B64 / FNOS_SIGN_KEY_B64，fpk 将以 --nosign 打本地调试包（不能上架）"
+            echo "enabled=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$has_cert" != "$has_key" ]; then
+            echo "::error::飞牛签名需要私钥和开发者证书：FNOS_SIGN_CERT_B64 与 FNOS_SIGN_KEY_B64 必须同时配置"
+            exit 1
+          fi
+          SIGN_DIR="${RUNNER_TEMP}/fnos-sign"
+          rm -rf "$SIGN_DIR"
+          mkdir -p "$SIGN_DIR"
+          chmod 700 "$SIGN_DIR"
+          printf '%s' "$FNOS_SIGN_CERT_B64" | base64 -d > "$SIGN_DIR/developer.crt"
+          printf '%s' "$FNOS_SIGN_KEY_B64" | base64 -d > "$SIGN_DIR/developer.key"
+          chmod 600 "$SIGN_DIR/developer.crt" "$SIGN_DIR/developer.key"
+          echo "enabled=1" >> "$GITHUB_OUTPUT"
+
+      - name: 打包 fnOS fpk（x86，内置 cloudflared，有证书则签名）
+        if: matrix.platform == 'linux'
+        shell: bash
+        working-directory: source
+        env:
+          FPK_SIGN_KEY: ${{ steps.fnos_sign.outputs.enabled == '1' && format('{0}/fnos-sign/developer.key', runner.temp) || '' }}
+          FPK_SIGN_CERT: ${{ steps.fnos_sign.outputs.enabled == '1' && format('{0}/fnos-sign/developer.crt', runner.temp) || '' }}
+        run: |
+          ./scripts/build-rust.sh x86_64 --with-cloudflared
+          ./scripts/package-fpk.sh x86_64 --with-cloudflared
+
+      - name: 安装 NSIS 3.11
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $dst = Join-Path $env:LOCALAPPDATA "Programs\NSIS"
+          New-Item -ItemType Directory -Force -Path $dst | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "nsis.zip"
+          $tmp = Join-Path $env:RUNNER_TEMP "nsis"
+          Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/tauri-apps/binary-releases/releases/download/nsis-3.11/nsis-3.11.zip" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash.ToLower()
+          if ($hash -ne "c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1") {
+            throw "nsis.zip sha256 不匹配: $hash"
+          }
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $mk = Get-ChildItem $tmp -Recurse -Filter makensis.exe | Select-Object -First 1
+          if (-not $mk) { throw "nsis.zip 里没找到 makensis.exe" }
+          Copy-Item -Path (Join-Path $mk.DirectoryName "*") -Destination $dst -Recurse -Force
+          & (Join-Path $dst "makensis.exe") /VERSION
+
+      - name: 打包 Windows（便携 zip + NSIS 安装包，内置 cloudflared）
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        working-directory: source
+        run: ./scripts/package-windows.ps1 -Bundled -Installer
+
+      - name: 打包 macOS（universal dmg）
+        if: matrix.platform == 'macos'
+        shell: bash
+        working-directory: source
+        run: ./scripts/package-macos.sh --universal
+
+      - name: 上传 Linux 产物
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-linux
+          path: |
+            source/dist-linux/*.deb
+            source/dist-linux/*.tar.gz
+          if-no-files-found: error
+
+      - name: 上传 fnOS 产物
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-fpk
+          path: source/dist-fpk/*.fpk
+          if-no-files-found: error
+
+      - name: 上传 Windows 产物
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-win
+          path: |
+            source/dist-win/*.zip
+            source/dist-win/*.exe
+          if-no-files-found: error
+
+      - name: 上传 macOS 产物
+        if: matrix.platform == 'macos'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-mac
+          path: source/dist-mac/*.dmg
+          if-no-files-found: error
+
+      - name: 清理飞牛签名凭据临时文件
+        if: always() && matrix.platform == 'linux'
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/fnos-sign"
+
+  publish:
+    name: publish (GitHub + Gitee)
+    needs: build
+    runs-on: ubuntu-latest
+    # 在仓库 Settings → Environments 给 release 配 Required reviewers 即启用审批门禁；
+    # 不配则照常自动发布。也可把 GITEE_RELEASE_TOKEN 放到该环境的 Secrets 里。
+    environment: release
+    permissions:
+      contents: write
+    timeout-minutes: 20
+    steps:
+      - name: 拉取源仓库（复用 scripts/publish-release.sh）
+        shell: bash
+        env:
+          GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          # 与 build job 相同：临时 credential helper，不落盘、不进命令行参数
+          git -c credential.helper= \
+              -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+              clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://gitee.com/${SOURCE_REPO}.git" source
+
+      - name: 下载 Linux 产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-linux
+          path: source/dist-linux
+
+      - name: 下载 fnOS 产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-fpk
+          path: source/dist-fpk
+
+      - name: 下载 Windows 产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-win
+          path: source/dist-win
+
+      - name: 下载 macOS 产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-mac
+          path: source/dist-mac
+
+      - name: 校验发版仓红线（自动 Source code 不得含源码，Gitee 内容一致）
+        shell: bash
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
+          VB_GH_REPO: ${{ github.repository }}
+          VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/publish-release.sh
+          ./scripts/publish-release.sh --tag "$TAG" --check-only
+
+      - name: 发布（GitHub Release → Gitee Release）
+        shell: bash
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
+          VB_GH_REPO: ${{ github.repository }}
+          VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ./scripts/publish-release.sh --tag "$TAG"
