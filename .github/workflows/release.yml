@@ -2,11 +2,14 @@ name: release
 
 # 自动发版流水线：workflow_dispatch 驱动，三平台并行构建，GitHub + Gitee 双端 Release。
 #
-# 触发: 在 GitHub 发版仓 Actions 页手动运行本 workflow（或 API workflow_dispatch），
-#       输入 tag（如 v1.2.3）。为什么不用 push tag 触发：GitHub Release 自动生成的
-#       Source code (zip/tar.gz) 归档的是 tag 指向的提交树；为了让它只包含 README.md，
-#       tag 必须指向仅含 README.md 的提交（不含 .github/workflows/release.yml），
-#       而 push tag 需要 workflow 文件在 tag 提交里才能触发，两者不可兼得。
+# 触发:
+#   ① push 分支 `release/vX.Y.Z`（推荐，只需 Contents 写权限）：分支指向 main（含本 workflow），
+#      workflow 从分支名解析 tag，不依赖 Actions 写权限；
+#   ② workflow_dispatch 手动/API，输入 tag（如 v1.2.3；API 需要 Actions: write 权限）。
+#   为什么不用 push tag 触发：GitHub Release 自动生成的 Source code (zip/tar.gz) 归档的是
+#   tag 指向的提交树；为了让它只包含 README.md，tag 必须指向仅含 README.md 的提交
+#   （不含 .github/workflows/release.yml），而 push tag 需要 workflow 文件在 tag 提交里
+#   才能触发，两者不可兼得。
 # 前提: ① 同名 tag 已推到 Gitee 私有源码仓库（默认 leyar/cloudflared）；
 #       ② 发版仓已创建只含 README.md 的 tag 提交（见 AGENTS §8.1）；
 #       ③ 本 workflow 只从源码仓库按同名 tag 取源码，本仓库里没有产品源码。
@@ -45,12 +48,15 @@ on:
         description: '要发布的 tag（形如 v1.2.3，源码仓需已有同名 tag）'
         required: true
         type: string
+  push:
+    branches:
+      - 'release/v*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -66,7 +72,7 @@ jobs:
     name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: read
     timeout-minutes: 60
@@ -85,11 +91,12 @@ jobs:
         shell: bash
         env:
           GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
-          TAG="${RELEASE_TAG}"
+          # push release/vX.Y.Z 分支触发时从分支名取 tag；workflow_dispatch 直接用输入值
+          TAG="${RELEASE_TAG#release/}"
           case "$TAG" in
             v[0-9]*) ;;
             *) echo "::error::workflow_dispatch 输入 tag 不合法: ${TAG}（应形如 v1.2.3）"; exit 1 ;;
@@ -302,7 +309,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     # 在仓库 Settings → Environments 给 release 配 Required reviewers 即启用审批门禁；
     # 不配则照常自动发布。也可把 GITEE_RELEASE_TOKEN 放到该环境的 Secrets 里。
     environment: release
@@ -314,15 +321,16 @@ jobs:
         shell: bash
         env:
           GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
+          TAG="${RELEASE_TAG#release/}"
           git config --global core.autocrlf false
           # 与 build job 相同：临时 credential helper，不落盘、不进命令行参数
           git -c credential.helper= \
               -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
-              clone --depth 1 --branch "${RELEASE_TAG}" "https://gitee.com/${SOURCE_REPO}.git" source
+              clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source
 
       - name: 下载 Linux 产物
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -356,9 +364,10 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
           VB_GH_REPO: ${{ github.repository }}
           VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          TAG="${TAG#release/}"
           chmod +x scripts/publish-release.sh
           ./scripts/publish-release.sh --tag "$TAG" --check-only
 
@@ -370,7 +379,8 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
           VB_GH_REPO: ${{ github.repository }}
           VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
-          TAG: ${{ inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
+          TAG="${TAG#release/}"
           ./scripts/publish-release.sh --tag "$TAG"
