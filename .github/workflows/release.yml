@@ -27,8 +27,8 @@ name: release
 #   - fnpack、NSIS 压缩包下载后都校验 sha256；
 #   - 发布前由 `scripts/publish-release.sh --check-only` 校验发版仓红线：GitHub tag
 #     只能指向含 README.md + .github/workflows/release.yml 的提交（自动 Source code
-#     包不得含源码），Gitee 发版仓只允许 README.md 且与 GitHub/源 README 一致；
-#     校验失败直接终止，不发布；
+#     包不得含源码），Gitee 发版仓内容必须与 GitHub 完全一致（仅这两个文件，且
+#     与源文件 sha 一致）；校验失败直接终止，不发布；
 #   - publish job 带 `environment: release`：在仓库 Settings → Environments
 #     给 release 配上 Required reviewers 与 v* tag 部署规则即成为审批门禁，
 #     不配则照常自动发布。
