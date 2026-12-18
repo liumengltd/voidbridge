@@ -316,7 +316,7 @@ jobs:
     permissions:
       contents: write
     # 只发布 GitHub Release；Release 正式发布后由 GitHub Webhook 通知中间服务
-    # （services/release-relay）从 GitHub 拉取资产再推 Gitee，避免海外 runner 直传 Gitee 超时。
+    # （crates/release-relay）从 GitHub 拉取资产再推 Gitee，避免海外 runner 直传 Gitee 超时。
     timeout-minutes: 60
     steps:
       - name: 拉取源仓库（复用 scripts/publish-release.sh）
