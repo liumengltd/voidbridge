@@ -1,10 +1,15 @@
 name: release
 
-# 自动发版流水线：tag 驱动，三平台并行构建，GitHub + Gitee 双端 Release。
+# 自动发版流水线：workflow_dispatch 驱动，三平台并行构建，GitHub + Gitee 双端 Release。
 #
-# 触发: 往本（GitHub 发版）仓库推 tag `vX.Y.Z`。
-# 前提: 同一个 tag 已经推到 Gitee 私有源码仓库（默认 leyar/cloudflared）。
-#       本 workflow 只从源码仓库按同名 tag 取源码，本仓库里没有产品源码。
+# 触发: 在 GitHub 发版仓 Actions 页手动运行本 workflow（或 API workflow_dispatch），
+#       输入 tag（如 v1.2.3）。为什么不用 push tag 触发：GitHub Release 自动生成的
+#       Source code (zip/tar.gz) 归档的是 tag 指向的提交树；为了让它只包含 README.md，
+#       tag 必须指向仅含 README.md 的提交（不含 .github/workflows/release.yml），
+#       而 push tag 需要 workflow 文件在 tag 提交里才能触发，两者不可兼得。
+# 前提: ① 同名 tag 已推到 Gitee 私有源码仓库（默认 leyar/cloudflared）；
+#       ② 发版仓已创建只含 README.md 的 tag 提交（见 AGENTS §8.1）；
+#       ③ 本 workflow 只从源码仓库按同名 tag 取源码，本仓库里没有产品源码。
 #
 # 仓库 Secrets（Settings → Secrets and variables → Actions → Secrets）：
 #   GITEE_SOURCE_TOKEN   读 Gitee 私有源码仓库（projects 权限即可）
@@ -25,24 +30,27 @@ name: release
 #     ~/.gitconfig / URL / 命令行参数；
 #   - 前端用 `npm ci` 严格按 package-lock.json 安装；
 #   - fnpack、NSIS 压缩包下载后都校验 sha256；
-#   - 发布前由 `scripts/publish-release.sh --check-only` 校验发版仓红线：GitHub tag
-#     只能指向含 README.md + .github/workflows/release.yml 的提交（自动 Source code
-#     包不得含源码），Gitee 发版仓内容必须与 GitHub 完全一致（仅这两个文件，且
-#     与源文件 sha 一致）；校验失败直接终止，不发布；
+#   - 发布前由 `scripts/publish-release.sh --check-only` 校验发版仓红线：GitHub
+#     默认分支仅 README.md + .github/workflows/release.yml；tag 提交树仅 README.md
+#     （自动 Source code 归档不含 workflow 与任何源码）；Gitee 发版仓仅 README.md，
+#     且 README 与源文件 sha 一致；校验失败直接终止，不发布；
 #   - publish job 带 `environment: release`：在仓库 Settings → Environments
 #     给 release 配上 Required reviewers 与 v* tag 部署规则即成为审批门禁，
 #     不配则照常自动发布。
 
 on:
-  push:
-    tags:
-      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（形如 v1.2.3，源码仓需已有同名 tag）'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 env:
@@ -57,6 +65,8 @@ jobs:
   build:
     name: build (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     permissions:
       contents: read
     timeout-minutes: 60
@@ -75,10 +85,15 @@ jobs:
         shell: bash
         env:
           GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${RELEASE_TAG}"
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::workflow_dispatch 输入 tag 不合法: ${TAG}（应形如 v1.2.3）"; exit 1 ;;
+          esac
           # Windows runner 默认 autocrlf 会把 .sh 转成 CRLF，导致 bash 脚本跑不起来
           git config --global core.autocrlf false
           # 用本次命令的临时 credential helper 提供 token：不写 ~/.gitconfig，
@@ -286,6 +301,8 @@ jobs:
     name: publish (GitHub + Gitee)
     needs: build
     runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
     # 在仓库 Settings → Environments 给 release 配 Required reviewers 即启用审批门禁；
     # 不配则照常自动发布。也可把 GITEE_RELEASE_TOKEN 放到该环境的 Secrets 里。
     environment: release
@@ -297,6 +314,7 @@ jobs:
         shell: bash
         env:
           GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag }}
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
@@ -304,7 +322,7 @@ jobs:
           # 与 build job 相同：临时 credential helper，不落盘、不进命令行参数
           git -c credential.helper= \
               -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
-              clone --depth 1 --branch "${GITHUB_REF_NAME}" "https://gitee.com/${SOURCE_REPO}.git" source
+              clone --depth 1 --branch "${RELEASE_TAG}" "https://gitee.com/${SOURCE_REPO}.git" source
 
       - name: 下载 Linux 产物
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -338,7 +356,7 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
           VB_GH_REPO: ${{ github.repository }}
           VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           chmod +x scripts/publish-release.sh
@@ -352,7 +370,7 @@ jobs:
           GITEE_TOKEN: ${{ secrets.GITEE_RELEASE_TOKEN }}
           VB_GH_REPO: ${{ github.repository }}
           VB_GITEE_REPO: ${{ vars.GITEE_RELEASE_REPO || 'liumengtech/voidbridge' }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           ./scripts/publish-release.sh --tag "$TAG"
