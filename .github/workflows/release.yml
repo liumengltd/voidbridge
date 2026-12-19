@@ -79,7 +79,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -162,8 +162,12 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update -qq
-          # musl-tools: rusqlite 的 bundled C 代码要按 musl 目标编译（cc crate 找 musl-gcc）
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config file dpkg-dev musl-tools
+          # musl-tools: fnOS 命令行版按 musl 目标编译（cc crate 找 musl-gcc）
+          # webkit2gtk/gtk/appindicator: Tauri GUI 桌面版编译依赖
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config file dpkg-dev musl-tools \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf
 
       - name: 安装 fnpack（飞牛官方二进制，用于打 .fpk）
         if: matrix.platform == 'linux'
@@ -189,7 +193,7 @@ jobs:
         working-directory: source
         run: ./scripts/build-web.sh
 
-      - name: 打包 Linux 桌面版（x86_64 deb / tar.gz，内置 cloudflared）
+      - name: 打包 Linux 桌面版（Tauri GUI，x86_64 deb / tar.gz，内置 cloudflared）
         if: matrix.platform == 'linux'
         shell: bash
         working-directory: source
@@ -256,7 +260,7 @@ jobs:
           Copy-Item -Path (Join-Path $mk.DirectoryName "*") -Destination $dst -Recurse -Force
           & (Join-Path $dst "makensis.exe") /VERSION
 
-      - name: 打包 Windows（x64 便携 zip + NSIS 安装包；arm64 便携 zip + NSIS 安装包；内置 cloudflared）
+      - name: 打包 Windows 桌面版（Tauri GUI，x64 / arm64 便携 zip + NSIS 安装包，内置 cloudflared）
         if: matrix.platform == 'windows'
         shell: pwsh
         working-directory: source
@@ -264,7 +268,7 @@ jobs:
           ./scripts/package-windows.ps1 -Bundled -Installer
           ./scripts/package-arm-windows.ps1 -Bundled
 
-      - name: 打包 macOS（universal dmg）
+      - name: 打包 macOS 桌面版（Tauri GUI，universal dmg）
         if: matrix.platform == 'macos'
         shell: bash
         working-directory: source
@@ -320,7 +324,7 @@ jobs:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
       contents: read
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - name: 拉取 Gitee 私有源仓库同名 tag
         shell: bash
@@ -370,8 +374,12 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          # musl-tools 提供原生 musl-gcc，给 rusqlite bundled 的 C 代码按 musl 编译
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config file dpkg-dev musl-tools
+          # musl-tools 提供原生 musl-gcc，给 fnOS 命令行版按 musl 编译
+          # webkit2gtk/gtk/appindicator: Tauri GUI 桌面版编译依赖
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config file dpkg-dev musl-tools \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev patchelf
 
       - name: 安装前端依赖（严格按 package-lock.json）
         shell: bash
@@ -385,7 +393,7 @@ jobs:
         working-directory: source
         run: ./scripts/build-web.sh
 
-      - name: 打包 Linux 桌面版（arm64 deb / tar.gz，内置 cloudflared）
+      - name: 打包 Linux 桌面版（Tauri GUI，arm64 deb / tar.gz，内置 cloudflared）
         shell: bash
         working-directory: source
         env:
