@@ -23,6 +23,7 @@ Windows / macOS 桌面端。
 | 在线更新 | 双源（Gitee 主 + GitHub 备）检查，自动下载替换并重启 |
 | 配置备份 | WebDAV / S3 兼容存储，AES-256-GCM 加密打包，可一键恢复 |
 | 双向同步 | 备份驱动也可作为两台机器之间的配置同步通道 |
+| AI Agent 接口 | 内置 MCP 服务（HTTP `POST /mcp` 与 `voidbridge mcp` stdio），AI 客户端可直接管理账号、隧道、路由、边缘安全与日志 |
 
 ---
 
