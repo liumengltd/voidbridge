@@ -1,6 +1,8 @@
 name: release
 
-# 自动发版流水线：workflow_dispatch 驱动，三平台并行构建，GitHub + Gitee 双端 Release。
+# 自动发版流水线：release/v* 分支或 workflow_dispatch 驱动，多平台并行构建
+# （Linux / fnOS / Windows 含 x64 + arm64，macOS universal），GitHub Release 后由
+# release-reply 中间服务推 Gitee。
 #
 # 触发:
 #   ① push 分支 `release/vX.Y.Z`（推荐，只需 Contents 写权限）：分支指向 main（含本 workflow），
@@ -127,7 +129,7 @@ jobs:
           cache: npm
           cache-dependency-path: source/web/package-lock.json
 
-      - name: 安装 Rust stable（Linux + musl target）
+      - name: 安装 Rust stable（Linux + 双架构 musl target）
         if: matrix.platform == 'linux'
         shell: bash
         run: |
@@ -135,14 +137,25 @@ jobs:
           # 用 runner 自带的 rustup 装，不引第三方 action（避免 tag 漂移/投毒面）
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add x86_64-unknown-linux-musl
+          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 
-      - name: 安装 Rust stable（Windows）
+      - name: 安装 cross（Linux aarch64 交叉编译，Docker + musl 工具链）
+        if: matrix.platform == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # build-rust.sh 检测到 cross 就优先用：容器内自带 aarch64 musl 交叉编译器，
+          # 能正确编译 rusqlite bundled 的 C 代码，不依赖宿主 gcc 头文件。
+          cargo install cross --version 0.2.5 --locked
+          cross --version
+
+      - name: 安装 Rust stable（Windows + ARM64 target）
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
+          rustup target add aarch64-pc-windows-msvc
 
       - name: 安装 Rust stable（macOS + 双架构 target）
         if: matrix.platform == 'macos'
@@ -184,11 +197,13 @@ jobs:
         working-directory: source
         run: ./scripts/build-web.sh
 
-      - name: 打包 Linux 桌面版（deb / tar.gz，内置 cloudflared）
+      - name: 打包 Linux 桌面版（x86_64 + aarch64 deb / tar.gz，内置 cloudflared）
         if: matrix.platform == 'linux'
         shell: bash
         working-directory: source
-        run: ./scripts/package-linux.sh x86_64 --desktop --with-cloudflared
+        run: |
+          ./scripts/package-linux.sh x86_64 --desktop --with-cloudflared
+          ./scripts/package-linux.sh aarch64 --desktop --with-cloudflared
 
       - name: 准备飞牛签名凭据
         id: fnos_sign
@@ -221,7 +236,7 @@ jobs:
           chmod 600 "$SIGN_DIR/developer.crt" "$SIGN_DIR/developer.key"
           echo "enabled=1" >> "$GITHUB_OUTPUT"
 
-      - name: 打包 fnOS fpk（x86，内置 cloudflared，有证书则签名）
+      - name: 打包 fnOS fpk（x86_64 + arm64，内置 cloudflared，有证书则签名）
         if: matrix.platform == 'linux'
         shell: bash
         working-directory: source
@@ -231,6 +246,8 @@ jobs:
         run: |
           ./scripts/build-rust.sh x86_64 --with-cloudflared
           ./scripts/package-fpk.sh x86_64 --with-cloudflared
+          ./scripts/build-rust.sh aarch64 --with-cloudflared
+          ./scripts/package-fpk.sh aarch64 --with-cloudflared
 
       - name: 安装 NSIS 3.11
         if: matrix.platform == 'windows'
@@ -251,11 +268,13 @@ jobs:
           Copy-Item -Path (Join-Path $mk.DirectoryName "*") -Destination $dst -Recurse -Force
           & (Join-Path $dst "makensis.exe") /VERSION
 
-      - name: 打包 Windows（便携 zip + NSIS 安装包，内置 cloudflared）
+      - name: 打包 Windows（x64 便携 zip + NSIS 安装包；arm64 便携 zip + NSIS 安装包；内置 cloudflared）
         if: matrix.platform == 'windows'
         shell: pwsh
         working-directory: source
-        run: ./scripts/package-windows.ps1 -Bundled -Installer
+        run: |
+          ./scripts/package-windows.ps1 -Bundled -Installer
+          ./scripts/package-arm-windows.ps1 -Bundled
 
       - name: 打包 macOS（universal dmg）
         if: matrix.platform == 'macos'

@@ -33,12 +33,17 @@ Windows / macOS 桌面端。
 
 | 平台 | 典型文件 | 说明 |
 |---|---|---|
-| Windows 10/11 x64 | `VoidBridge-<版本>-windows-x64-setup.exe` | 安装包，装到 `Program Files`，带开始菜单项 |
+| Windows 10/11 x64 | `VoidBridge-<版本>-windows-x64-setup.exe` | 安装包，可选「为所有用户安装」或「仅为我安装」（后者无需管理员权限） |
 | Windows 10/11 x64 | `VoidBridge-<版本>-windows-x64.zip` | 便携版，解压即用，不需要管理员权限 |
+| Windows 11 arm64 | `VoidBridge-<版本>-windows-arm64-setup.exe` | ARM64 安装包，可选「为所有用户安装」或「仅为我安装」（后者无需管理员权限） |
+| Windows 11 arm64 | `VoidBridge-<版本>-windows-arm64.zip` | ARM64 便携版，解压即用 |
 | Linux x64 | `voidbridge_<版本>_amd64.deb` | Debian / Ubuntu，装到 `/usr/lib` |
 | Linux x64 | `voidbridge-<版本>-linux-amd64.tar.gz` | 便携版，解压后直接运行 |
+| Linux arm64 | `voidbridge_<版本>_arm64.deb` | Debian / Ubuntu（aarch64），装到 `/usr/lib` |
+| Linux arm64 | `voidbridge-<版本>-linux-arm64.tar.gz` | 便携版（aarch64），解压后直接运行 |
 | macOS x64 / arm64 | `VoidBridge-<版本>-macos-universal.dmg` | 通用包（Intel 与 Apple Silicon 通用），拖进 `Applications` |
 | 飞牛 fnOS x86 | `VoidBridge-<版本>-x86-bundled.fpk` | 应用中心「手动安装」，已内置 cloudflared |
+| 飞牛 fnOS ARM | `VoidBridge-<版本>-arm-bundled.fpk` | 应用中心「手动安装」（aarch64），已内置 cloudflared |
 
 > 具体文件名以 Releases 里的实际资产为准。每个版本都会同时发布到 GitHub 与 Gitee，
 > 两边的包完全相同，国内下载走 Gitee 更快。
