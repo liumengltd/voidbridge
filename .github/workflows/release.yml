@@ -1,8 +1,10 @@
 name: release
 
 # 自动发版流水线：release/v* 分支或 workflow_dispatch 驱动，多平台并行构建
-# （Linux / fnOS / Windows 含 x64 + arm64，macOS universal），GitHub Release 后由
-# release-reply 中间服务推 Gitee。
+# （Linux x64 / Linux ARM64 原生 runner / fnOS x86 + ARM / Windows x64 + ARM64 /
+# macOS universal），GitHub Release 后由 release-reply 中间服务推 Gitee。
+# 注意：ARM64 Linux 用 GitHub 宿主原生 arm64 runner（ubuntu-24.04-arm）构建，
+# 不再使用 cross 0.2.5（其容器 glibc 过旧，和 Rust 1.100 工具链不兼容）。
 #
 # 触发:
 #   ① push 分支 `release/vX.Y.Z`（推荐，只需 Contents 写权限）：分支指向 main（含本 workflow），
@@ -129,7 +131,7 @@ jobs:
           cache: npm
           cache-dependency-path: source/web/package-lock.json
 
-      - name: 安装 Rust stable（Linux + 双架构 musl target）
+      - name: 安装 Rust stable（Linux x64 + musl target）
         if: matrix.platform == 'linux'
         shell: bash
         run: |
@@ -137,17 +139,7 @@ jobs:
           # 用 runner 自带的 rustup 装，不引第三方 action（避免 tag 漂移/投毒面）
           rustup toolchain install stable --profile minimal
           rustup default stable
-          rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-
-      - name: 安装 cross（Linux aarch64 交叉编译，Docker + musl 工具链）
-        if: matrix.platform == 'linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          # build-rust.sh 检测到 cross 就优先用：容器内自带 aarch64 musl 交叉编译器，
-          # 能正确编译 rusqlite bundled 的 C 代码，不依赖宿主 gcc 头文件。
-          cargo install cross --version 0.2.5 --locked
-          cross --version
+          rustup target add x86_64-unknown-linux-musl
 
       - name: 安装 Rust stable（Windows + ARM64 target）
         if: matrix.platform == 'windows'
@@ -197,13 +189,11 @@ jobs:
         working-directory: source
         run: ./scripts/build-web.sh
 
-      - name: 打包 Linux 桌面版（x86_64 + aarch64 deb / tar.gz，内置 cloudflared）
+      - name: 打包 Linux 桌面版（x86_64 deb / tar.gz，内置 cloudflared）
         if: matrix.platform == 'linux'
         shell: bash
         working-directory: source
-        run: |
-          ./scripts/package-linux.sh x86_64 --desktop --with-cloudflared
-          ./scripts/package-linux.sh aarch64 --desktop --with-cloudflared
+        run: ./scripts/package-linux.sh x86_64 --desktop --with-cloudflared
 
       - name: 准备飞牛签名凭据
         id: fnos_sign
@@ -236,7 +226,7 @@ jobs:
           chmod 600 "$SIGN_DIR/developer.crt" "$SIGN_DIR/developer.key"
           echo "enabled=1" >> "$GITHUB_OUTPUT"
 
-      - name: 打包 fnOS fpk（x86_64 + arm64，内置 cloudflared，有证书则签名）
+      - name: 打包 fnOS fpk（x86_64，内置 cloudflared，有证书则签名）
         if: matrix.platform == 'linux'
         shell: bash
         working-directory: source
@@ -246,8 +236,6 @@ jobs:
         run: |
           ./scripts/build-rust.sh x86_64 --with-cloudflared
           ./scripts/package-fpk.sh x86_64 --with-cloudflared
-          ./scripts/build-rust.sh aarch64 --with-cloudflared
-          ./scripts/package-fpk.sh aarch64 --with-cloudflared
 
       - name: 安装 NSIS 3.11
         if: matrix.platform == 'windows'
@@ -323,9 +311,213 @@ jobs:
         shell: bash
         run: rm -rf "${RUNNER_TEMP}/fnos-sign"
 
+  # Linux ARM64 走 GitHub 宿主原生 arm64 runner 编译（避免 cross 0.2.5 容器 glibc 过旧）。
+  # fnOS ARM 包仍需 x64 的 fnpack，故把 ARM 二进制交给下面的 package-fnos-arm job 打包。
+  build-arm:
+    name: build (linux-arm64)
+    runs-on: ubuntu-24.04-arm
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    steps:
+      - name: 拉取 Gitee 私有源仓库同名 tag
+        shell: bash
+        env:
+          GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG#release/}"
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::workflow_dispatch 输入 tag 不合法: ${TAG}（应形如 v1.2.3）"; exit 1 ;;
+          esac
+          git config --global core.autocrlf false
+          if ! git -c credential.helper= \
+                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+            echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}：先给私有源码仓库打同名 tag 并推送，且确认 GITEE_SOURCE_TOKEN 有读权限"
+            exit 1
+          fi
+          cd source
+          VERSION="$(awk -F'"' '/^\[workspace\.package\]/{f=1} f&&/^version/{print $2; exit}' Cargo.toml)"
+          EXPECT="${TAG#v}"
+          if [ "$VERSION" != "$EXPECT" ]; then
+            echo "::error::tag=${TAG} 与源码 Cargo.toml 版本=${VERSION} 不一致（先在源仓 bump 版本再打 tag）"
+            exit 1
+          fi
+          echo "源码取自 ${SOURCE_REPO}@${TAG}，版本 ${VERSION}"
+
+      - name: 安装 Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: source/web/package-lock.json
+
+      - name: 安装 Rust stable（原生 ARM64 + musl target）
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-unknown-linux-musl
+
+      - name: 安装 Linux 打包依赖（ARM64 原生）
+        shell: bash
+        run: |
+          sudo apt-get update -qq
+          # musl-tools 提供原生 musl-gcc，给 rusqlite bundled 的 C 代码按 musl 编译
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config file dpkg-dev musl-tools
+
+      - name: 安装前端依赖（严格按 package-lock.json）
+        shell: bash
+        working-directory: source/web
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+
+      - name: 构建前端（web/dist 编译期内嵌）
+        shell: bash
+        working-directory: source
+        run: ./scripts/build-web.sh
+
+      - name: 打包 Linux 桌面版（arm64 deb / tar.gz，内置 cloudflared）
+        shell: bash
+        working-directory: source
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: ./scripts/package-linux.sh aarch64 --desktop --with-cloudflared
+
+      - name: 编译 fnOS ARM64 二进制（无托盘、内置 cloudflared）
+        shell: bash
+        working-directory: source
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: ./scripts/build-rust.sh aarch64 --with-cloudflared
+
+      - name: 上传 Linux ARM64 产物
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-linux-arm64
+          path: |
+            source/dist-linux/*.deb
+            source/dist-linux/*.tar.gz
+          if-no-files-found: error
+
+      - name: 上传 fnOS ARM64 二进制（交给 x64 job 用 fnpack 打包）
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fpk-arm-bin
+          path: source/target/aarch64-unknown-linux-musl/release/VoidBridge
+          if-no-files-found: error
+
+  package-fnos-arm:
+    name: package (fnOS arm)
+    needs: build-arm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - name: 拉取 Gitee 私有源仓库同名 tag
+        shell: bash
+        env:
+          GITEE_SOURCE_TOKEN: ${{ secrets.GITEE_SOURCE_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          TAG="${RELEASE_TAG#release/}"
+          git config --global core.autocrlf false
+          if ! git -c credential.helper= \
+                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+            echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}"
+            exit 1
+          fi
+          cd source
+          VERSION="$(awk -F'"' '/^\[workspace\.package\]/{f=1} f&&/^version/{print $2; exit}' Cargo.toml)"
+          EXPECT="${TAG#v}"
+          if [ "$VERSION" != "$EXPECT" ]; then
+            echo "::error::tag=${TAG} 与源码 Cargo.toml 版本=${VERSION} 不一致"
+            exit 1
+          fi
+
+      - name: 安装 fnpack（飞牛官方二进制，仅 amd64）
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 -o /tmp/fnpack "https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64"
+          echo "f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269  /tmp/fnpack" | sha256sum -c -
+          chmod +x /tmp/fnpack
+          sudo install -m 755 /tmp/fnpack /usr/local/bin/fnpack
+          fnpack --help >/dev/null
+
+      - name: 准备飞牛签名凭据
+        id: fnos_sign
+        shell: bash
+        env:
+          FNOS_SIGN_CERT_B64: ${{ secrets.FNOS_SIGN_CERT_B64 }}
+          FNOS_SIGN_KEY_B64: ${{ secrets.FNOS_SIGN_KEY_B64 }}
+        run: |
+          set -euo pipefail
+          has_cert=0
+          has_key=0
+          if [ -n "${FNOS_SIGN_CERT_B64:-}" ]; then has_cert=1; fi
+          if [ -n "${FNOS_SIGN_KEY_B64:-}" ]; then has_key=1; fi
+          if [ "$has_cert" = 0 ] && [ "$has_key" = 0 ]; then
+            echo "::warning::未配置 FNOS_SIGN_CERT_B64 / FNOS_SIGN_KEY_B64，fnOS ARM fpk 将以 --nosign 打包"
+            echo "enabled=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$has_cert" != "$has_key" ]; then
+            echo "::error::飞牛签名需要私钥和开发者证书：FNOS_SIGN_CERT_B64 与 FNOS_SIGN_KEY_B64 必须同时配置"
+            exit 1
+          fi
+          SIGN_DIR="${RUNNER_TEMP}/fnos-sign"
+          rm -rf "$SIGN_DIR"
+          mkdir -p "$SIGN_DIR"
+          chmod 700 "$SIGN_DIR"
+          printf '%s' "$FNOS_SIGN_CERT_B64" | base64 -d > "$SIGN_DIR/developer.crt"
+          printf '%s' "$FNOS_SIGN_KEY_B64" | base64 -d > "$SIGN_DIR/developer.key"
+          chmod 600 "$SIGN_DIR/developer.crt" "$SIGN_DIR/developer.key"
+          echo "enabled=1" >> "$GITHUB_OUTPUT"
+
+      - name: 下载 ARM64 二进制
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fpk-arm-bin
+          path: source/target/aarch64-unknown-linux-musl/release
+
+      - name: 打包 fnOS ARM fpk（内置 cloudflared，有证书则签名）
+        shell: bash
+        working-directory: source
+        env:
+          FPK_SIGN_KEY: ${{ steps.fnos_sign.outputs.enabled == '1' && format('{0}/fnos-sign/developer.key', runner.temp) || '' }}
+          FPK_SIGN_CERT: ${{ steps.fnos_sign.outputs.enabled == '1' && format('{0}/fnos-sign/developer.crt', runner.temp) || '' }}
+        run: |
+          chmod +x target/aarch64-unknown-linux-musl/release/VoidBridge
+          ./scripts/package-fpk.sh aarch64 --with-cloudflared
+
+      - name: 上传 fnOS ARM 产物
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: dist-fpk-arm
+          path: source/dist-fpk/*.fpk
+          if-no-files-found: error
+
+      - name: 清理飞牛签名凭据临时文件
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/fnos-sign"
+
   publish:
     name: publish (GitHub Release)
-    needs: build
+    needs: [build, build-arm, package-fnos-arm]
     runs-on: ubuntu-latest
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
@@ -359,10 +551,22 @@ jobs:
           name: dist-linux
           path: source/dist-linux
 
+      - name: 下载 Linux ARM64 产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-linux-arm64
+          path: source/dist-linux
+
       - name: 下载 fnOS 产物
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: dist-fpk
+          path: source/dist-fpk
+
+      - name: 下载 fnOS ARM 产物
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-fpk-arm
           path: source/dist-fpk
 
       - name: 下载 Windows 产物
