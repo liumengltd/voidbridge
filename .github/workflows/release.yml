@@ -109,9 +109,24 @@ jobs:
           git config --global core.autocrlf false
           # 用本次命令的临时 credential helper 提供 token：不写 ~/.gitconfig，
           # token 值也不出现在命令行参数里（helper 运行时才从环境变量读取）
-          if ! git -c credential.helper= \
-                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
-                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+          # 拉取源码仓库偶发超时：放宽低速超时阈值并重试，避免单个 build 因网络抖动失败
+          cloned=0
+          for attempt in 1 2 3; do
+            rm -rf source
+            if git -c credential.helper= \
+                  -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                  -c http.lowSpeedLimit=1000 \
+                  -c http.lowSpeedTime=900 \
+                  clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+              cloned=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::拉取 ${SOURCE_REPO}@${TAG} 失败（第 ${attempt}/3 次），30 秒后重试…"
+              sleep 30
+            fi
+          done
+          if [ "$cloned" != "1" ]; then
             echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}：先给私有源码仓库打同名 tag 并推送，且确认 GITEE_SOURCE_TOKEN 有读权限"
             exit 1
           fi
@@ -340,9 +355,24 @@ jobs:
             *) echo "::error::workflow_dispatch 输入 tag 不合法: ${TAG}（应形如 v1.2.3）"; exit 1 ;;
           esac
           git config --global core.autocrlf false
-          if ! git -c credential.helper= \
-                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
-                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+          # 拉取源码仓库偶发超时：放宽低速超时阈值并重试，避免单个 build 因网络抖动失败
+          cloned=0
+          for attempt in 1 2 3; do
+            rm -rf source
+            if git -c credential.helper= \
+                  -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                  -c http.lowSpeedLimit=1000 \
+                  -c http.lowSpeedTime=900 \
+                  clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+              cloned=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::拉取 ${SOURCE_REPO}@${TAG} 失败（第 ${attempt}/3 次），30 秒后重试…"
+              sleep 30
+            fi
+          done
+          if [ "$cloned" != "1" ]; then
             echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}：先给私有源码仓库打同名 tag 并推送，且确认 GITEE_SOURCE_TOKEN 有读权限"
             exit 1
           fi
@@ -441,9 +471,24 @@ jobs:
           set -euo pipefail
           TAG="${RELEASE_TAG#release/}"
           git config --global core.autocrlf false
-          if ! git -c credential.helper= \
-                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
-                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+          # 拉取源码仓库偶发超时：放宽低速超时阈值并重试
+          cloned=0
+          for attempt in 1 2 3; do
+            rm -rf source
+            if git -c credential.helper= \
+                  -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                  -c http.lowSpeedLimit=1000 \
+                  -c http.lowSpeedTime=900 \
+                  clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+              cloned=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::拉取 ${SOURCE_REPO}@${TAG} 失败（第 ${attempt}/3 次），30 秒后重试…"
+              sleep 30
+            fi
+          done
+          if [ "$cloned" != "1" ]; then
             echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}"
             exit 1
           fi
@@ -549,9 +594,27 @@ jobs:
           TAG="${RELEASE_TAG#release/}"
           git config --global core.autocrlf false
           # 与 build job 相同：临时 credential helper，不落盘、不进命令行参数
-          git -c credential.helper= \
-              -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
-              clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source
+          # 拉取源码仓库偶发超时：放宽低速超时阈值并重试
+          cloned=0
+          for attempt in 1 2 3; do
+            rm -rf source
+            if git -c credential.helper= \
+                -c credential.helper='!f() { echo "username=${SOURCE_USER}"; echo "password=${GITEE_SOURCE_TOKEN}"; }; f' \
+                -c http.lowSpeedLimit=1000 \
+                -c http.lowSpeedTime=900 \
+                clone --depth 1 --branch "$TAG" "https://gitee.com/${SOURCE_REPO}.git" source; then
+              cloned=1
+              break
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::拉取 ${SOURCE_REPO}@${TAG} 失败（第 ${attempt}/3 次），30 秒后重试…"
+              sleep 30
+            fi
+          done
+          if [ "$cloned" != "1" ]; then
+            echo "::error::无法从 ${SOURCE_REPO} 拉取 tag ${TAG}（已重试 3 次）"
+            exit 1
+          fi
 
       - name: 下载 Linux 产物
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
