@@ -15,7 +15,7 @@ Windows / macOS 桌面端。
 | 能力 | 说明 |
 |---|---|
 | cloudflared 管理 | 检测 / 下载 / 升级，按平台与架构选包；已存在则复用 |
-| 账号授权 | Cloudflare Token 或证书登录，凭据加密落盘 |
+| 账号授权 | Cloudflare Token 或证书登录，凭据加密落盘；新账号可从远端拉取已有隧道与路由 |
 | 隧道 | 新建、查看连接数与状态、启动 / 停止、删除 |
 | 域名绑定 | 在 Cloudflare DNS 里创建或更新指向隧道的记录 |
 | 访问保护 | 可选的边缘密钥校验，挡掉不经隧道的直接访问 |
@@ -42,8 +42,9 @@ Windows / macOS 桌面端。
 | Linux arm64 | `voidbridge_<版本>_arm64.deb` | Debian / Ubuntu（aarch64），装到 `/usr/lib` |
 | Linux arm64 | `voidbridge-<版本>-linux-arm64.tar.gz` | 便携版（aarch64），解压后直接运行 |
 | macOS x64 / arm64 | `VoidBridge-<版本>-macos-universal.dmg` | 通用包（Intel 与 Apple Silicon 通用），拖进 `Applications` |
-| 飞牛 fnOS x86 | `VoidBridge-<版本>-x86-bundled.fpk` | 应用中心「手动安装」，已内置 cloudflared |
-| 飞牛 fnOS ARM | `VoidBridge-<版本>-arm-bundled.fpk` | 应用中心「手动安装」（aarch64），已内置 cloudflared |
+| 飞牛 fnOS x86 | `VoidBridge-<版本>-x86-bundled.fpk` | 应用中心「手动安装」，仅 x86_64，已内置 cloudflared |
+| 飞牛 fnOS ARM | `VoidBridge-<版本>-arm-bundled.fpk` | 应用中心「手动安装」，仅 aarch64，已内置 cloudflared |
+| 飞牛 fnOS 双架构 | `VoidBridge-<版本>-all-bundled.fpk` | 应用中心「手动安装」，单包同时含 x86_64 + aarch64，按设备架构自动选择，已内置 cloudflared |
 
 > 具体文件名以 Releases 里的实际资产为准。每个版本都会同时发布到 GitHub 与 Gitee，
 > 两边的包完全相同，国内下载走 Gitee 更快。

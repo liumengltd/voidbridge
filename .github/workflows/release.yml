@@ -256,6 +256,14 @@ jobs:
           ./scripts/build-rust.sh x86_64 --with-cloudflared
           ./scripts/package-fpk.sh x86_64 --with-cloudflared
 
+      - name: 上传 fnOS x86_64 二进制（交给 arm/all 打包 job）
+        if: matrix.platform == 'linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fpk-x86-bin
+          path: source/target/x86_64-unknown-linux-musl/release/VoidBridge
+          if-no-files-found: error
+
       - name: 安装 NSIS 3.11
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -454,8 +462,8 @@ jobs:
           if-no-files-found: error
 
   package-fnos-arm:
-    name: package (fnOS arm)
-    needs: build-arm
+    name: package (fnOS arm/all)
+    needs: [build, build-arm]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -523,7 +531,7 @@ jobs:
           if [ -n "${FNOS_SIGN_CERT_B64:-}" ]; then has_cert=1; fi
           if [ -n "${FNOS_SIGN_KEY_B64:-}" ]; then has_key=1; fi
           if [ "$has_cert" = 0 ] && [ "$has_key" = 0 ]; then
-            echo "::warning::未配置 FNOS_SIGN_CERT_B64 / FNOS_SIGN_KEY_B64，fnOS ARM fpk 将以 --nosign 打包"
+            echo "::warning::未配置 FNOS_SIGN_CERT_B64 / FNOS_SIGN_KEY_B64，fnOS arm/all fpk 将以 --nosign 打包"
             echo "enabled=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -540,26 +548,33 @@ jobs:
           chmod 600 "$SIGN_DIR/developer.crt" "$SIGN_DIR/developer.key"
           echo "enabled=1" >> "$GITHUB_OUTPUT"
 
+      - name: 下载 x86_64 二进制
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: fpk-x86-bin
+          path: source/target/x86_64-unknown-linux-musl/release
+
       - name: 下载 ARM64 二进制
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: fpk-arm-bin
           path: source/target/aarch64-unknown-linux-musl/release
 
-      - name: 打包 fnOS ARM fpk（内置 cloudflared，有证书则签名）
+      - name: 打包 fnOS ARM fpk 与 all 双架构单包（内置 cloudflared，有证书则签名）
         shell: bash
         working-directory: source
         env:
           FPK_SIGN_KEY: ${{ steps.fnos_sign.outputs.enabled == '1' && format('{0}/fnos-sign/developer.key', runner.temp) || '' }}
           FPK_SIGN_CERT: ${{ steps.fnos_sign.outputs.enabled == '1' && format('{0}/fnos-sign/developer.crt', runner.temp) || '' }}
         run: |
-          chmod +x target/aarch64-unknown-linux-musl/release/VoidBridge
+          chmod +x target/x86_64-unknown-linux-musl/release/VoidBridge target/aarch64-unknown-linux-musl/release/VoidBridge
           ./scripts/package-fpk.sh aarch64 --with-cloudflared
+          ./scripts/package-fpk.sh all --with-cloudflared
 
-      - name: 上传 fnOS ARM 产物
+      - name: 上传 fnOS ARM 与 all 产物
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: dist-fpk-arm
+          name: dist-fpk-extra
           path: source/dist-fpk/*.fpk
           if-no-files-found: error
 
@@ -634,10 +649,10 @@ jobs:
           name: dist-fpk
           path: source/dist-fpk
 
-      - name: 下载 fnOS ARM 产物
+      - name: 下载 fnOS ARM 与 all 产物
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: dist-fpk-arm
+          name: dist-fpk-extra
           path: source/dist-fpk
 
       - name: 下载 Windows 产物
