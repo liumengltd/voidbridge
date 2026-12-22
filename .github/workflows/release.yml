@@ -682,7 +682,7 @@ jobs:
           chmod +x scripts/publish-release.sh
           ./scripts/publish-release.sh --tag "$TAG" --check-only
 
-      - name: 发布 GitHub Release（资产齐全后再正式发布以触发 webhook）
+      - name: 发布 GitHub Release（含更新日志，资产齐全后再正式发布以触发 webhook）
         timeout-minutes: 20
         shell: bash
         working-directory: source
@@ -693,4 +693,6 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${TAG#release/}"
-          ./scripts/publish-release.sh --tag "$TAG" --skip-gitee
+          # 发布说明自动从 CHANGELOG.md 提取当前 tag 的更新日志段落；
+          # --require-changelog 保证缺少对应版本段落时直接失败，避免发出无更新日志的 Release。
+          ./scripts/publish-release.sh --tag "$TAG" --skip-gitee --require-changelog
