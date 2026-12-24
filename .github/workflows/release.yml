@@ -1,19 +1,21 @@
 name: release
 
-# 自动发版流水线：push v* tag 或 workflow_dispatch 驱动，多平台并行构建
+# 自动发版流水线：release/v* 分支或 workflow_dispatch 驱动，多平台并行构建
 # （Linux x64 / Linux ARM64 原生 runner / fnOS x86 + ARM / Windows x64 + ARM64 /
 # macOS universal），GitHub Release 后由 release-reply 中间服务推 Gitee。
 # 注意：ARM64 Linux 用 GitHub 宿主原生 arm64 runner（ubuntu-24.04-arm）构建，
 # 不再使用 cross 0.2.5（其容器 glibc 过旧，和 Rust 1.100 工具链不兼容）。
 #
 # 触发:
-#   ① push tag `vX.Y.Z`（推荐）：发版仓与 Gitee 源码仓都打同名 tag，push 发版仓 tag 即触发。
-#      tag 必须指向含本 workflow 文件的提交（即 main 分支提交），否则 push tag 不会触发流水线；
+#   ① push 分支 `release/vX.Y.Z`（推荐，只需 Contents 写权限）：分支指向 main（含本 workflow），
+#      workflow 从分支名解析 tag，不依赖 Actions 写权限；
 #   ② workflow_dispatch 手动/API，输入 tag（如 v1.2.3；API 需要 Actions: write 权限）。
-#   注意：tag 指向含 workflow 的提交后，GitHub Release 自动生成的 Source code 归档会包含
-#   .github/workflows/release.yml；产品源码仍只从 Gitee 源码仓按同名 tag 拉取，发版仓本身不含源码。
+#   为什么不用 push tag 触发：GitHub Release 自动生成的 Source code (zip/tar.gz) 归档的是
+#   tag 指向的提交树；为了让它只包含 README.md，tag 必须指向仅含 README.md 的提交
+#   （不含 .github/workflows/release.yml），而 push tag 需要 workflow 文件在 tag 提交里
+#   才能触发，两者不可兼得。
 # 前提: ① 同名 tag 已推到 Gitee 私有源码仓库（默认 leyar/cloudflared）；
-#       ② 发版仓已打同名 tag 指向含本 workflow 的 main 提交；
+#       ② 发版仓已创建只含 README.md 的 tag 提交（见 AGENTS §8.1）；
 #       ③ 本 workflow 只从源码仓库按同名 tag 取源码，本仓库里没有产品源码。
 #
 # 仓库 Secrets（Settings → Secrets and variables → Actions → Secrets）：
@@ -36,8 +38,8 @@ name: release
 #   - 前端用 `npm ci` 严格按 package-lock.json 安装；
 #   - fnpack、NSIS 压缩包下载后都校验 sha256；
 #   - 发布前由 `scripts/publish-release.sh --check-only` 校验发版仓红线：GitHub
-#     默认分支仅 README.md + .github/workflows/release.yml；发版仓不含任何产品源码
-#     （产品源码只从 Gitee 源码仓按同名 tag 拉取）；Gitee 发版仓仅 README.md，
+#     默认分支仅 README.md + .github/workflows/release.yml；tag 提交树仅 README.md
+#     （自动 Source code 归档不含 workflow 与任何源码）；Gitee 发版仓仅 README.md，
 #     且 README 与源文件 sha 一致；校验失败直接终止，不发布；
 #   - publish job 带 `environment: release`：在仓库 Settings → Environments
 #     给 release 配上 Required reviewers 与 v* tag 部署规则即成为审批门禁，
@@ -51,8 +53,8 @@ on:
         required: true
         type: string
   push:
-    tags:
-      - 'v*'
+    branches:
+      - 'release/v*'
 
 permissions:
   contents: read
