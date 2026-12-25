@@ -20,15 +20,15 @@ VoidBridge 统一管理 Cloudflare Tunnel（cloudflared）的账号、隧道、�
 
 ### HTTP MCP（局域网 / 远程，推荐）
 
-- 入口：`http://<NAS 或 127.0.0.1>:<端口>/mcp`（Streamable HTTP，无状态 JSON-RPC 2.0，POST；端口默认 `20129`，可在管理界面「API / MCP」页面修改「运行端口」，保存后重启应用生效）
+- 入口：`http://<NAS 或 127.0.0.1>:<端口>/mcp`（Streamable HTTP，无状态 JSON-RPC 2.0，POST；端口默认 `20129`，可在管理界面「API / MCP」页面修改「运行端口」，保存后实时生效、无需重启应用）
 - 请求头：
   - `Content-Type: application/json`
   - `Accept: application/json`
   - `Token: <访问密钥>`（请求头固定为 `Token`）
 - 前提：先在管理界面「API / MCP」页面设置访问密钥并启用服务
-- 访问范围：默认「本机 + 局域网」（仅回环与私有网段）；需要公网 / 跨网段访问时，在「API / MCP」页面开启「允许广域网访问」并重启应用生效
+- 访问范围：默认「本机 + 局域网」（仅回环与私有网段）；需要公网 / 跨网段访问时，在「API / MCP」页面开启「允许广域网访问」，保存后实时生效
 - **不要使用飞牛统一网关路径 `/app/cn-todev-voidbridge/mcp`**：飞牛网关只代理管理界面且强制校验飞牛登录，未登录会返回 `invalid token`
-- 返回 401 / 403 的常见原因：服务未启用、缺少或错误的 `Token` 请求头、调用方 IP 不在允许的访问范围内、配置了新的运行端口但尚未重启应用
+- 返回 401 / 403 的常见原因：服务未启用、缺少或错误的 `Token` 请求头、调用方 IP 不在允许的访问范围内、连接端口与当前配置的运行端口不一致
 
 ### stdio（本机）
 
@@ -63,7 +63,7 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 |---|---|---|---|
 | `health` | `GET /api/health` | 健康检查：服务状态、版本与平台 | — |
 | `get_config` | `GET /api/config` | 读取全局配置（敏感项仅返回是否已配置） | — |
-| `set_config` | `POST /api/config` | 更新全局配置；`api_mcp_disabled=true` 立即停止且后续启动不自动启用；`backend_port` 需重启应用生效 | `download_proxy`(string)、`edge_secret`(string，非空，设置即轮换)、`api_mcp_enabled`(boolean)、`api_mcp_disabled`(boolean)、`backend_port`(string，1024–65535)、`api_access_scope`(string，`lan`/`wan`)、`x_api_key`(string)、`hmac_secret`(string)、`edge_auth_mode`(string)；其余同步/备份字段见 `get_config` 回显或对应具名工具 |
+| `set_config` | `POST /api/config` | 更新全局配置；`api_mcp_disabled=true` 立即停止且后续启动不自动启用；`backend_port` / `api_access_scope` 修改后实时生效 | `download_proxy`(string)、`edge_secret`(string，非空，设置即轮换)、`api_mcp_enabled`(boolean)、`api_mcp_disabled`(boolean)、`backend_port`(string，1024–65535)、`api_access_scope`(string，`lan`/`wan`)、`x_api_key`(string)、`hmac_secret`(string)、`edge_auth_mode`(string)；其余同步/备份字段见 `get_config` 回显或对应具名工具 |
 | `binary_status` | `GET /api/binary/status` | 查询 cloudflared 二进制状态 | — |
 | `binary_download` | `POST /api/binary/download` | 下载/更新 cloudflared 二进制（内置版无需调用） | — |
 
@@ -209,7 +209,7 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 
 | 现象 | 可能原因与处理 |
 |---|---|
-| HTTP 401 / 403 | 服务未启用，或 `Token` 请求头缺失/错误；到管理界面「API / MCP」页面启用并设置密钥；确认访问范围允许当前来源 IP（公网访问需开启「允许广域网访问」并重启应用），且已按配置的新运行端口连接 |
+| HTTP 401 / 403 | 服务未启用，或 `Token` 请求头缺失/错误；到管理界面「API / MCP」页面启用并设置密钥；确认访问范围允许当前来源 IP（公网访问需开启「允许广域网访问」），且已按配置的当前运行端口连接 |
 | 返回 `invalid token` | 误用了飞牛统一网关路径 `/app/cn-todev-voidbridge/mcp`，改用直连端口 `http://<主机>:<端口>/mcp`（默认 20129） |
 | 工具返回 `isError: true` | 读取 `message`：常见为参数缺失、id 不存在、账号未配置 API Token、Cloudflare Token 权限不足 |
 | 隧道启动失败 | `binary_status` 检查 cloudflared；`logs` 查看进程输出；必要时 `binary_download` |
