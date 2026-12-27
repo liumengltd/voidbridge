@@ -12,6 +12,8 @@ VoidBridge 统一管理 Cloudflare Tunnel（cloudflared）的账号、隧道、�
 - 查看、新建、启停、删除隧道；管理隧道对应的公网路由（hostname → 本地服务）
 - 管理私有内网路由（CIDR 网段）与 Cloudflare WARP 私有网络
 - 配置 Cloudflare 边缘安全策略（Access / WAF / 请求头 / 响应头）并推送或拉取
+- 管理域名（Zone）级规则：WAF 防扫、请求头/响应头改写、重定向、URL 重写、Configuration、Origin、Cache、缓存响应、Compression、Trace，本地增删改会强制同步云端
+- 管理账号级 Zero Trust（Access）规则与 Service Token，并从远端强制拉取该账号全部云端资源到本地
 - 同步路由到 Cloudflare、迁移本地隧道到云端、查看同步/进程日志
 - 配置与执行备份恢复、查询运行时与更新状态
 - 用户提到 VoidBridge / 虚桥穿透 / cloudflared / Cloudflare Tunnel / 内网穿透
@@ -53,7 +55,7 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 - **返回约定**：管理 API 统一返回 `{ "code": 0, "message": "...", "data": ... }`，`code != 0` 为失败；MCP 工具结果中 `isError: true` 表示调用失败，先读错误信息再调整参数。
 - 指南内自带任务模板：MCP `prompts/list` 可获取 `voidbridge-onboarding`、`voidbridge-tunnel-setup`、`voidbridge-troubleshoot`；`resources/read` 读取 `voidbridge://skill` 获取本指南。
 
-## 工具参考（全部 57 个：56 个具名工具 + `api_request`）
+## 工具参考（全部 76 个：75 个具名工具 + `api_request`）
 
 > 参数列中标 `*` 为必填，其余可选；`—` 表示无参数。工具参数与 MCP `tools/list` 的 `inputSchema` 一致。
 
@@ -67,15 +69,16 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 | `binary_status` | `GET /api/binary/status` | 查询 cloudflared 二进制状态 | — |
 | `binary_download` | `POST /api/binary/download` | 下载/更新 cloudflared 二进制（内置版无需调用） | — |
 
-### 账号（3）
+### 账号（4）
 
 | 工具 | 接口 | 说明 | 参数 |
 |---|---|---|---|
 | `list_accounts` | `GET /api/accounts` | 列出 Cloudflare 账号（不返回 token 明文） | — |
 | `save_account` | `POST /api/accounts` | 新建或更新 Cloudflare 账号 | `id`(integer，更新时传)、`name`(string，必填)、`cf_api_token`(string，空串清空 / 省略不修改)、`cf_account_id`(string)、`note`(string) |
 | `delete_account` | `POST /api/accounts/delete` | 删除账号并级联删除其隧道与路由（危险操作，先确认） | `id`(integer，必填) |
+| `pull_account_remote` | `POST /api/accounts/pull` | 从 Cloudflare 强制拉取该账号全部云端资源到本地：隧道、路由、私有路由、各域名 WAF / 请求头改写 / 响应头改写 / 全部 Zone 级规则、账号级 Zero Trust 规则与 Service Token；不修改云端 | `id`(integer，必填，账号 id) |
 
-- 拉取远端已有资源：用 `api_request` → `POST /api/accounts/pull`，body `{"id": <账号 id>}`（只补本地缺失的隧道与路由，不覆盖已有本地配置、不改云端）。
+- 拉取以云端为准：会导入/更新本地规则并清理云端已不存在的本地已同步规则；未同步过的本地草稿与已停用规则保留；隧道与路由只补本地缺失数据，不覆盖已有配置。
 
 ### 隧道（7）
 
@@ -139,6 +142,34 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 | `edge_sync_log` | `GET /api/security/sync/log` | 查看边缘安全同步日志 | `route_id`(integer，0 表示全部)、`limit`(integer，默认 50) |
 | `get_public_ip` | `GET /api/security/public-ip` | 查询当前公网 IP | — |
 
+### 域名 / Zone 级规则（15）
+
+| 工具 | 接口 | 说明 | 参数 |
+|---|---|---|---|
+| `list_security_zones` | `GET /api/security/zone/list` | 列出账号下全部域名（Zone）概览：状态、套餐配额、WAF 规则摘要 | `account_id`(integer，必填)、`refresh`(boolean) |
+| `get_zone_overview` | `GET /api/security/zone/overview` | 读取指定域名详情：套餐配额、Token 权限、WAF / 请求头改写 / 响应头改写及全部 Zone 级规则列表 | `account_id`(integer，必填)、`domain`(string，必填，主域名)、`refresh`(boolean) |
+| `save_zone_waf_rule` | `POST /api/security/zone/waf/save` | 新增或更新域名级 WAF 防扫规则；保存后立即强制推送到 Cloudflare，返回 `sync_success` / `sync_error` | `account_id`(integer，必填)、`domain`(string，必填)、`original_rule_name`(string，编辑时传原规则名)、`rule_name`(string，必填)、`conditions`(array，可视化条件 `{ logic, field, operator, values, value_kind }`)、`advanced_mode`(boolean)、`custom_expression`(string)、`blocked_paths`(array)、`blocked_uas`(array)、`country_mode`(string，`off`/`allow`/`block`)、`country_codes`(array)、`action`(string，`block`/`managed_challenge`/`skip`)、`enabled`(boolean)、`ip_allowlist_enabled`(boolean)、`ip_allowlist`(array) |
+| `delete_zone_waf_rule` | `POST /api/security/zone/waf/delete` | 删除域名级 WAF 防扫规则并同步删除云端对应规则 | `account_id`(integer，必填)、`domain`(string，必填)、`rule_name`(string，必填) |
+| `save_zone_header_rule` | `POST /api/security/zone/headers/save` | 新增或更新域名级请求头改写规则；保存后立即强制推送云端，未配置密钥时自动生成并返回一次性 `secret_once` | `account_id`(integer，必填)、`domain`(string，必填)、`original_hostname`(string)、`original_route_path`(string)、`hostname`(string，必填，`*` 表示所有传入请求)、`route_path`(string，默认 `/`)、`rule_name`(string)、`secret_header_name`(string)、`secret_value`(string)、`pass_user_email`(boolean)、`extra_headers`(array，`{ name, value }`)、`enabled`(boolean) |
+| `delete_zone_header_rule` | `POST /api/security/zone/headers/delete` | 删除域名级请求头改写规则并同步删除云端对应规则 | `account_id`(integer，必填)、`domain`(string，必填)、`hostname`(string，必填)、`route_path`(string，默认 `/`) |
+| `regenerate_zone_header_secret` | `POST /api/security/zone/headers/secret` | 重新生成请求头改写回源密钥并立即推送云端，明文仅返回一次 | `account_id`(integer，必填)、`domain`(string，必填)、`hostname`(string，必填)、`route_path`(string，默认 `/`) |
+| `save_zone_response_header_rule` | `POST /api/security/zone/response-headers/save` | 新增或更新域名级响应头改写规则；保存后立即强制推送到云端 | `account_id`(integer，必填)、`domain`(string，必填)、`original_hostname`(string)、`original_route_path`(string)、`hostname`(string，必填，`*` 表示所有传入请求)、`route_path`(string，默认 `/`)、`rule_name`(string)、`operations`(array，`{ operation, header_name, value_type, value, disabled }`)、`enabled`(boolean) |
+| `delete_zone_response_header_rule` | `POST /api/security/zone/response-headers/delete` | 删除域名级响应头改写规则并同步删除云端对应规则 | `account_id`(integer，必填)、`domain`(string，必填)、`hostname`(string，必填)、`route_path`(string，默认 `/`) |
+| `save_zone_rule` | `POST /api/security/zone/rules/save` | 新增或更新域名级通用规则（重定向、URL 重写、Configuration、Origin、Cache、缓存响应、Compression、Trace）；保存后立即强制同步云端 | `account_id`(integer，必填)、`domain`(string，必填)、`original_rule_name`(string，编辑时传原规则名)、`rule_type`(string，必填，`redirect`/`url_rewrite`/`configuration`/`origin`/`cache`/`cache_response`/`compression`/`trace`)、`rule_name`(string，必填)、`hostname`(string)、`route_path`(string，默认 `/`)、`enabled`(boolean)、`action`(string)、`expression`(string)、`params`(object，Cloudflare `action_parameters`；Trace 规则为 `{ sampling_ratio: 0~1 }`) |
+| `delete_zone_rule` | `POST /api/security/zone/rules/delete` | 删除域名级通用规则并同步删除云端对应规则 | `account_id`(integer，必填)、`domain`(string，必填)、`rule_type`(string，必填)、`rule_name`(string，必填) |
+| `sync_zone_waf_rules` | `POST /api/security/zone/waf/sync` | 按域名批量双向同步 WAF 防扫规则：`push` 推送本地全部到云端；`pull` 以云端为准导入并清理本地已同步旧规则 | `account_id`(integer，必填)、`domain`(string，必填)、`direction`(string，必填，`push`/`pull`) |
+| `sync_zone_header_rules` | `POST /api/security/zone/headers/sync` | 按域名批量双向同步请求头改写规则 | `account_id`(integer，必填)、`domain`(string，必填)、`direction`(string，必填，`push`/`pull`) |
+| `sync_zone_response_header_rules` | `POST /api/security/zone/response-headers/sync` | 按域名批量双向同步响应头改写规则 | `account_id`(integer，必填)、`domain`(string，必填)、`direction`(string，必填，`push`/`pull`) |
+| `sync_zone_generic_rules` | `POST /api/security/zone/rules/sync` | 按域名与规则类型批量双向同步 Zone 级通用规则 | `account_id`(integer，必填)、`domain`(string，必填)、`rule_type`(string，必填)、`direction`(string，必填，`push`/`pull`) |
+
+### 账号 Zero Trust（Access）（3）
+
+| 工具 | 接口 | 说明 | 参数 |
+|---|---|---|---|
+| `list_account_access_rules` | `GET /api/security/account/access?account_id=` | 列出账号级 Zero Trust（Access）规则 | `account_id`(integer，必填) |
+| `save_account_access_rule` | `POST /api/security/account/access/save` | 新增或更新账号级 Zero Trust 规则；保存后立即强制推送到 Cloudflare（应用 + allow 策略），返回 `sync_success` / `sync_error` | `account_id`(integer，必填)、`original_hostname`(string)、`original_route_path`(string)、`original_rule_name`(string)、`rule_name`(string，必填)、`hostname`(string，必填)、`route_path`(string，默认 `/`)、`app_name`(string)、`session_duration`(string)、`allowed_emails`(array)、`service_token_ids`(array)、`bypass_enabled`(boolean)、`bypass_paths`(array)、`bypass_domains`(array)、`enabled`(boolean) |
+| `delete_account_access_rule` | `POST /api/security/account/access/delete` | 删除账号级 Zero Trust 规则并同步删除云端策略（应用下无其它策略时一并删除应用） | `account_id`(integer，必填)、`hostname`(string，必填)、`route_path`(string，默认 `/`)、`rule_name`(string，必填) |
+
 ### 备份（7）
 
 | 工具 | 接口 | 说明 | 参数 |
@@ -166,7 +197,8 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 |---|---|---|---|
 | `api_request` | `GET` / `POST /api/*` | 直接调用任意管理接口，复用同一套鉴权、校验与业务逻辑 | `method`(string，必填，`GET`/`POST`)、`path`(string，必填，以 `/api/` 开头且不带查询串)、`query`(object，GET 查询参数)、`body`(object，POST 请求体) |
 
-- 未具名工具覆盖的常用接口：`POST /api/accounts/pull`（body `{"id": <账号 id>}`，拉取远端隧道与路由到本地）；`GET /api/mcp/tools`（完整工具清单）；`GET /api/mcp/skill`（本指南原文）。
+- 未具名工具覆盖的常用接口：`GET /api/mcp/tools`（完整工具清单）；`GET /api/mcp/skill`（本指南原文）。
+- 域名级规则与账号级 Zero Trust 均已提供具名工具并强制双向同步；批量拉取/推送可用 `sync_zone_*`，整账号强制拉取用 `pull_account_remote`。
 - `path` 不能包含 `..`、`//`、`?`、`#`；查询参数必须放在 `query` 对象里。
 
 ## 典型流程
@@ -181,7 +213,7 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 ### 2. 接入账号并新建隧道 + 公网路由
 
 1. `save_account`：`name` + `cf_api_token`（可选 `cf_account_id`、`note`）
-2. 账号云端已有资源时：`api_request` → `POST /api/accounts/pull`，body `{"id": <账号 id>}`（只补本地缺失，不覆盖已有配置、不改云端）
+2. 账号云端已有资源时：`pull_account_remote`（`id`）强制拉取到本地（隧道/路由只补本地缺失；各域名 Zone 规则与账号 Zero Trust / Service Token 以云端为准导入，不修改云端）
 3. `save_tunnel`：`account_id` + `name`（不传 `tunnel_token` 时自动在 Cloudflare 创建云端隧道）
 4. `start_tunnel`：`id` 启动隧道进程
 5. `save_route`：`tunnel_id`、`hostname`（如 `app.example.com`）、`service`（如 `http://127.0.0.1:8080`），保存时会同步 ingress 与 DNS
@@ -193,6 +225,7 @@ curl -s -X POST 'http://<主机>:20129/mcp' \
 2. `reset_security_defaults`（`route_id`）套用默认模板，或用 `save_security_policy` 局部修改（`access` / `waf` / `headers` / `response_headers`）
 3. `push_security`（`route_id`）推送到 Edge → `edge_sync_log` 查看结果
 4. 需要防绕过密钥时用 `regenerate_edge_secret`（明文仅返回一次，提醒用户保存）
+5. 域名级规则：`list_security_zones` / `get_zone_overview` 查看域名；用 `save_zone_waf_rule`、`save_zone_header_rule`、`save_zone_response_header_rule`、`save_zone_rule` 新增/更新（保存即强制推送云端），`delete_zone_*` 删除并同步删云端；账号级 access 用 `list_account_access_rules` / `save_account_access_rule` / `delete_account_access_rule`；整账号云端强制拉取用 `pull_account_remote`
 
 ### 4. 备份
 
